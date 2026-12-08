@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Créer les sous-titres d'une voix off</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #1a1a1a; max-width: 860px; margin: 0 auto; padding: 24px 16px 60px; line-height: 1.5; }
+  h1 { font-size: 26px; margin-bottom: 4px; }
+  h2 { font-size: 19px; margin-top: 32px; border-bottom: 2px solid #0b5cad; padding-bottom: 4px; }
+  .num { display: inline-block; background: #0b5cad; color: #fff; border-radius: 50%; width: 28px; height: 28px; text-align: center; line-height: 28px; margin-right: 6px; }
+  .aide { color: #444; font-size: 15px; }
+  textarea { width: 100%; min-height: 160px; font: inherit; padding: 8px; border: 1px solid #999; border-radius: 6px; }
+  button { font: inherit; background: #0b5cad; color: #fff; border: 2px solid #0b5cad; border-radius: 6px; padding: 8px 14px; cursor: pointer; margin: 4px 4px 4px 0; }
+  button.secondaire { background: #fff; color: #0b5cad; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid #e8a200; outline-offset: 2px; }
+  #btn-suivante { font-size: 22px; padding: 18px 28px; background: #1f7a3a; border-color: #1f7a3a; }
+  .phrase-en-cours { font-size: 20px; background: #f2f6fb; border-left: 5px solid #0b5cad; padding: 10px 14px; margin: 12px 0; min-height: 2em; }
+  .prochaine { color: #555; font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 15px; }
+  th, td { border: 1px solid #ccc; padding: 6px; vertical-align: top; }
+  th { background: #f2f2f2; text-align: left; }
+  td input { width: 90px; font: inherit; padding: 4px; }
+  td.texte { width: 100%; }
+  .ok { color: #1f7a3a; font-weight: bold; }
+  .alerte { color: #a40000; font-weight: bold; }
+  audio { width: 100%; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Créer les sous-titres d'une voix off</h1>
+<p class="aide">Rien n'est envoyé sur Internet : tout se passe dans votre navigateur. À la fin, vous téléchargez un fichier <strong>.vtt</strong> à mettre à côté de votre fichier audio.</p>
+
+<h2><span class="num">1</span>Choisir le fichier audio</h2>
+<input type="file" id="fichier-audio" accept="audio/*">
+<audio id="audio" controls hidden></audio>
+
+<h2><span class="num">2</span>Coller le texte de la voix off</h2>
+<p class="aide">Collez votre script. Puis cliquez sur « Découper en phrases ». Vous pouvez ensuite corriger le découpage : <strong>une ligne = un sous-titre</strong>. Visez des lignes courtes (2 lignes de sous-titre maximum, environ 80 caractères).</p>
+<textarea id="script" placeholder="Collez ici le texte de la voix off…"></textarea>
+<br>
+<button type="button" id="btn-decouper" class="secondaire">Découper en phrases</button>
+<span id="info-lignes" class="aide"></span>
+
+<h2><span class="num">3</span>Caler les sous-titres en écoutant</h2>
+<p class="aide">Cliquez sur « Démarrer ». L'audio se lance. <strong>À chaque fois qu'une nouvelle phrase commence</strong>, cliquez sur le gros bouton vert (ou appuyez sur la touche <kbd>Entrée</kbd>). Le premier clic marque le début de la première phrase. Pas de panique si vous ratez : on corrige à l'étape 4.</p>
+<button type="button" id="btn-demarrer" disabled>Démarrer</button>
+<button type="button" id="btn-suivante" disabled>Phrase suivante ⏎</button>
+<button type="button" id="btn-arreter" class="secondaire" disabled>Arrêter</button>
+<div class="phrase-en-cours" id="phrase-en-cours" aria-live="polite"></div>
+<div class="prochaine" id="prochaine"></div>
+
+<h2><span class="num">4</span>Vérifier et corriger</h2>
+<p class="aide">Les temps sont en secondes. « ▶ » rejoue le passage. Modifiez un temps ou un texte si besoin.</p>
+<button type="button" id="btn-apercu" class="secondaire" disabled>▶ Tout relire avec les sous-titres</button>
+<div class="phrase-en-cours" id="apercu" aria-live="off"></div>
+<table id="tableau" hidden>
+  <thead><tr><th>#</th><th>Début</th><th>Fin</th><th class="texte">Texte</th><th>Écouter</th></tr></thead>
+  <tbody></tbody>
+</table>
+
+<h2><span class="num">5</span>Télécharger le fichier de sous-titres</h2>
+<button type="button" id="btn-telecharger" disabled>Télécharger le fichier .vtt</button>
+<p id="message-final" class="aide"></p>
+
+<script>
+(function () {
+  var audio = document.getElementById("audio");
+  var champAudio = document.getElementById("fichier-audio");
+  var script = document.getElementById("script");
+  var btnDecouper = document.getElementById("btn-decouper");
+  var infoLignes = document.getElementById("info-lignes");
+  var btnDemarrer = document.getElementById("btn-demarrer");
+  var btnSuivante = document.getElementById("btn-suivante");
+  var btnArreter = document.getElementById("btn-arreter");
+  var enCours = document.getElementById("phrase-en-cours");
+  var prochaine = document.getElementById("prochaine");
+  var tableau = document.getElementById("tableau");
+  var corps = tableau.querySelector("tbody");
+  var btnApercu = document.getElementById("btn-apercu");
+  var apercu = document.getElementById("apercu");
+  var btnTelecharger = document.getElementById("btn-telecharger");
+  var messageFinal = document.getElementById("message-final");
+
+  var nomAudio = "voix-off";
+  var phrases = [];
+  var reperes = [];   // { debut, fin, texte }
+  var index = -1;
+  var enEnregistrement = false;
+  var finExtrait = null;
+
+  function majBoutons() {
+    var pret = audio.src && phrases.length > 0;
+    btnDemarrer.disabled = !pret || enEnregistrement;
+    btnSuivante.disabled = !enEnregistrement;
+    btnArreter.disabled = !enEnregistrement;
+    var aDesReperes = reperes.length > 0;
+    btnApercu.disabled = !aDesReperes;
+    btnTelecharger.disabled = !aDesReperes;
+  }
+
+  champAudio.addEventListener("change", function () {
+    var f = champAudio.files[0];
+    if (!f) return;
+    nomAudio = f.name.replace(/\.[^.]+$/, "");
+    audio.src = URL.createObjectURL(f);
+    audio.hidden = false;
+    majBoutons();
+  });
+
+  function decouper(texte) {
+    var lignes = [];
+    texte.replace(/\r/g, "").split(/\n+/).forEach(function (para) {
+      para = para.trim();
+      if (!para) return;
+      var morceaux = para.match(/[^.!?…]+[.!?…]+["»”)]*\s*|[^.!?…]+$/g) || [para];
+      morceaux.forEach(function (m) {
+        m = m.replace(/\s+/g, " ").trim();
+        if (m) lignes.push(m);
+      });
+    });
+    return lignes;
+  }
+
+  btnDecouper.addEventListener("click", function () {
+    var lignes = decouper(script.value);
+    script.value = lignes.join("\n");
+    lireLignes();
+  });
+
+  function lireLignes() {
+    phrases = script.value.replace(/\r/g, "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean);
+    var longues = phrases.filter(function (p) { return p.length > 90; }).length;
+    infoLignes.textContent = phrases.length + " sous-titre(s)" + (longues ? " — attention : " + longues + " ligne(s) très longue(s), pensez à les couper en deux." : "");
+    majBoutons();
+  }
+  script.addEventListener("input", lireLignes);
+
+  function afficherPhrases() {
+    enCours.textContent = index >= 0 && index < phrases.length ? phrases[index] : "";
+    var suiv = phrases[index + 1];
+    prochaine.textContent = suiv ? "Prochaine phrase : " + suiv : (enEnregistrement ? "C'était la dernière phrase. Laissez finir puis cliquez sur « Arrêter »." : "");
+  }
+
+  btnDemarrer.addEventListener("click", function () {
+    reperes = [];
+    index = -1;
+    enEnregistrement = true;
+    audio.currentTime = 0;
+    audio.play();
+    majBoutons();
+    afficherPhrases();
+    prochaine.textContent = "Première phrase : " + phrases[0];
+    btnSuivante.focus();
+  });
+
+  function phraseSuivante() {
+    if (!enEnregistrement) return;
+    var t = Math.round(audio.currentTime * 100) / 100;
+    if (index >= 0 && reperes[index]) reperes[index].fin = t;
+    index++;
+    if (index < phrases.length) {
+      reperes.push({ debut: t, fin: null, texte: phrases[index] });
+    }
+    afficherPhrases();
+    if (index >= phrases.length) terminer();
+  }
+
+  function terminer() {
+    enEnregistrement = false;
+    audio.pause();
+    var duree = isFinite(audio.duration) ? audio.duration : audio.currentTime;
+    var t = Math.round(audio.currentTime * 100) / 100;
+    reperes.forEach(function (r, i) {
+      if (r.fin === null) r.fin = (i === reperes.length - 1) ? Math.max(t, r.debut + 1) : reperes[i + 1].debut;
+      if (r.fin > duree && duree > 0) r.fin = Math.round(duree * 100) / 100;
+    });
+    // Phrases non calées : on les ajoute à la fin pour pouvoir les corriger à la main
+    for (var i = reperes.length; i < phrases.length; i++) {
+      var d = reperes.length ? reperes[reperes.length - 1].fin : 0;
+      reperes.push({ debut: d, fin: d + 2, texte: phrases[i] });
+    }
+    enCours.textContent = "Terminé ! Vérifiez à l'étape 4.";
+    prochaine.textContent = "";
+    remplirTableau();
+    majBoutons();
+  }
+
+  btnSuivante.addEventListener("click", phraseSuivante);
+  btnArreter.addEventListener("click", terminer);
+  audio.addEventListener("ended", function () { if (enEnregistrement) terminer(); });
+  document.addEventListener("keydown", function (e) {
+    if (enEnregistrement && e.key === "Enter") { e.preventDefault(); phraseSuivante(); }
+  });
+
+  function remplirTableau() {
+    corps.innerHTML = "";
+    reperes.forEach(function (r, i) {
+      var tr = document.createElement("tr");
+      tr.innerHTML =
+        '<td>' + (i + 1) + '</td>' +
+        '<td><input type="number" step="0.1" min="0" aria-label="Début du sous-titre ' + (i + 1) + '"></td>' +
+        '<td><input type="number" step="0.1" min="0" aria-label="Fin du sous-titre ' + (i + 1) + '"></td>' +
+        '<td class="texte"><textarea rows="2" style="min-height:0" aria-label="Texte du sous-titre ' + (i + 1) + '"></textarea></td>' +
+        '<td><button type="button" class="secondaire" aria-label="Écouter le sous-titre ' + (i + 1) + '">▶</button></td>';
+      var champs = tr.querySelectorAll("input");
+      champs[0].value = r.debut;
+      champs[1].value = r.fin;
+      var zone = tr.querySelector("textarea");
+      zone.value = r.texte;
+      champs[0].addEventListener("change", function () { r.debut = parseFloat(this.value) || 0; });
+      champs[1].addEventListener("change", function () { r.fin = parseFloat(this.value) || 0; });
+      zone.addEventListener("input", function () { r.texte = this.value; });
+      tr.querySelector("button").addEventListener("click", function () {
+        finExtrait = r.fin;
+        audio.currentTime = r.debut;
+        audio.play();
+      });
+      corps.appendChild(tr);
+    });
+    tableau.hidden = false;
+  }
+
+  audio.addEventListener("timeupdate", function () {
+    if (finExtrait !== null && audio.currentTime >= finExtrait) {
+      audio.pause();
+      finExtrait = null;
+    }
+    if (!enEnregistrement && reperes.length) {
+      var t = audio.currentTime, txt = "";
+      for (var i = 0; i < reperes.length; i++) {
+        if (t >= reperes[i].debut && t < reperes[i].fin) { txt = reperes[i].texte; break; }
+      }
+      apercu.textContent = txt;
+    }
+  });
+
+  btnApercu.addEventListener("click", function () {
+    finExtrait = null;
+    audio.currentTime = 0;
+    audio.play();
+  });
+
+  function horodatage(s) {
+    var ms = Math.round(s * 1000);
+    var h = Math.floor(ms / 3600000); ms -= h * 3600000;
+    var m = Math.floor(ms / 60000); ms -= m * 60000;
+    var sec = Math.floor(ms / 1000); ms -= sec * 1000;
+    function deux(n) { return (n < 10 ? "0" : "") + n; }
+    return deux(h) + ":" + deux(m) + ":" + deux(sec) + "." + ("00" + ms).slice(-3);
+  }
+
+  btnTelecharger.addEventListener("click", function () {
+    var problemes = reperes.filter(function (r) { return !(r.fin > r.debut); }).length;
+    var vtt = "WEBVTT\n\n" + reperes.map(function (r, i) {
+      return (i + 1) + "\n" + horodatage(r.debut) + " --> " + horodatage(r.fin) + "\n" + r.texte.trim();
+    }).join("\n\n") + "\n";
+    var blob = new Blob([vtt], { type: "text/vtt" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = nomAudio + ".vtt";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    messageFinal.innerHTML = problemes
+      ? '<span class="alerte">Fichier téléchargé, mais ' + problemes + ' sous-titre(s) ont une fin avant leur début : corrigez-les puis retéléchargez.</span>'
+      : '<span class="ok">Fichier « ' + nomAudio + '.vtt » téléchargé.</span> Mettez-le dans le même dossier que « ' + nomAudio + ' » sur GitHub.';
+  });
+})();
+</script>
+</body>
+</html>

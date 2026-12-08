@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lecteur audio sous-titré</title>
+<style>
+  :root {
+    --accent: #0b5cad;
+    --texte: #1a1a1a;
+    --fond: #ffffff;
+    --fond-st: #1a1a1a;
+    --texte-st: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body {
+    font-family: Arial, Helvetica, sans-serif;
+    color: var(--texte);
+    font-size: 16px;
+    line-height: 1.4;
+  }
+  .lecteur {
+    background: var(--fond);
+    border: 1px solid #c8c8c8;
+    border-radius: 10px;
+    padding: 12px;
+    max-width: 100%;
+  }
+  .barre {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  button {
+    font: inherit;
+    font-size: 15px;
+    background: var(--accent);
+    color: #fff;
+    border: 2px solid var(--accent);
+    border-radius: 6px;
+    padding: 6px 10px;
+    cursor: pointer;
+    min-height: 40px;
+  }
+  button.secondaire { background: #fff; color: var(--accent); }
+  button[aria-pressed="true"].secondaire { background: var(--accent); color: #fff; }
+  button:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 3px solid #e8a200;
+    outline-offset: 2px;
+  }
+  .progression { flex: 1 1 160px; display: flex; align-items: center; gap: 8px; min-width: 160px; }
+  input[type="range"] { flex: 1; accent-color: var(--accent); min-height: 40px; }
+  .temps { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 14px; }
+  select { font: inherit; font-size: 14px; min-height: 40px; border-radius: 6px; border: 2px solid var(--accent); color: var(--accent); background: #fff; }
+  .zone-st {
+    margin-top: 10px;
+    min-height: 3.2em;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  .zone-st span {
+    background: var(--fond-st);
+    color: var(--texte-st);
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 18px;
+  }
+  .zone-st span:empty { display: none; }
+  .transcription {
+    margin-top: 10px;
+    border-top: 1px solid #c8c8c8;
+    padding-top: 8px;
+    max-height: 220px;
+    overflow: auto;
+  }
+  .transcription h2 { font-size: 16px; margin: 0 0 6px; }
+  .transcription p { margin: 0 0 6px; }
+  .erreur { color: #a40000; font-weight: bold; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="lecteur" role="region" aria-label="Lecteur audio">
+  <audio id="audio" preload="metadata"></audio>
+
+  <div class="barre">
+    <button id="btn-lecture" type="button">▶ Lecture</button>
+    <button id="btn-recul" type="button" class="secondaire" aria-label="Reculer de 10 secondes">↺ 10 s</button>
+    <div class="progression">
+      <label for="curseur" class="sr-only">Position dans l'audio</label>
+      <input id="curseur" type="range" min="0" max="0" step="0.1" value="0">
+      <span class="temps" id="temps" aria-hidden="true">0:00 / 0:00</span>
+    </div>
+    <label for="vitesse" class="sr-only">Vitesse de lecture</label>
+    <select id="vitesse">
+      <option value="0.75">×0,75</option>
+      <option value="1" selected>×1</option>
+      <option value="1.25">×1,25</option>
+      <option value="1.5">×1,5</option>
+    </select>
+    <button id="btn-st" type="button" class="secondaire" aria-pressed="true">Sous-titres</button>
+    <button id="btn-transcription" type="button" class="secondaire" aria-expanded="false" aria-controls="transcription">Transcription</button>
+  </div>
+
+  <!-- Les sous-titres ne sont pas lus par les lecteurs d'écran (aria-hidden) :
+       ces utilisateurs ont la transcription complète, plus confortable. -->
+  <div class="zone-st" id="zone-st" aria-hidden="true"><span id="texte-st"></span></div>
+
+  <div class="transcription" id="transcription" hidden>
+    <h2>Transcription</h2>
+    <div id="texte-transcription"></div>
+  </div>
+
+  <p class="erreur" id="erreur" role="alert" hidden></p>
+</div>
+
+<script>
+(function () {
+  // ---- Réglages lus dans l'adresse : lecteur.html?audio=...&vtt=...&couleur=... ----
+  var params = new URLSearchParams(window.location.search);
+  var fichierAudio = params.get("audio");
+  var fichierVtt = params.get("vtt");
+  var couleur = params.get("couleur");
+  var stParDefaut = params.get("st") !== "non";
+  var titre = params.get("titre");
+
+  var audio = document.getElementById("audio");
+  var btnLecture = document.getElementById("btn-lecture");
+  var btnRecul = document.getElementById("btn-recul");
+  var curseur = document.getElementById("curseur");
+  var temps = document.getElementById("temps");
+  var vitesse = document.getElementById("vitesse");
+  var btnSt = document.getElementById("btn-st");
+  var btnTr = document.getElementById("btn-transcription");
+  var zoneTr = document.getElementById("transcription");
+  var texteTr = document.getElementById("texte-transcription");
+  var texteSt = document.getElementById("texte-st");
+  var erreur = document.getElementById("erreur");
+
+  if (couleur && /^[0-9a-fA-F]{6}$/.test(couleur)) {
+    document.documentElement.style.setProperty("--accent", "#" + couleur);
+  }
+  if (titre) {
+    document.querySelector(".lecteur").setAttribute("aria-label", "Lecteur audio : " + titre);
+  }
+
+  function afficherErreur(msg) {
+    erreur.textContent = msg;
+    erreur.hidden = false;
+  }
+
+  if (!fichierAudio) {
+    afficherErreur("Aucun fichier audio indiqué. Ajoutez ?audio=monfichier.mp3&vtt=monfichier.vtt à la fin de l'adresse.");
+    return;
+  }
+
+  audio.src = fichierAudio;
+
+  // ---- Lecture du fichier .vtt ----
+  var sousTitres = [];
+
+  function enSecondes(t) {
+    var p = t.trim().replace(",", ".").split(":");
+    var s = 0;
+    for (var i = 0; i < p.length; i++) s = s * 60 + parseFloat(p[i]);
+    return s;
+  }
+
+  function lireVtt(texte) {
+    var blocs = texte.replace(/\r/g, "").split(/\n\s*\n/);
+    var liste = [];
+    blocs.forEach(function (bloc) {
+      var lignes = bloc.split("\n").filter(function (l) { return l.trim() !== ""; });
+      var iTemps = -1;
+      for (var i = 0; i < lignes.length; i++) {
+        if (lignes[i].indexOf("-->") !== -1) { iTemps = i; break; }
+      }
+      if (iTemps === -1) return;
+      var morceaux = lignes[iTemps].split("-->");
+      var debut = enSecondes(morceaux[0]);
+      var fin = enSecondes(morceaux[1].trim().split(/\s+/)[0]);
+      var txt = lignes.slice(iTemps + 1).join("\n").replace(/<[^>]+>/g, "");
+      if (txt) liste.push({ debut: debut, fin: fin, texte: txt });
+    });
+    return liste;
+  }
+
+  function construireTranscription() {
+    texteTr.innerHTML = "";
+    sousTitres.forEach(function (st) {
+      var p = document.createElement("p");
+      p.textContent = st.texte.replace(/\n/g, " ");
+      texteTr.appendChild(p);
+    });
+  }
+
+  if (fichierVtt) {
+    fetch(fichierVtt)
+      .then(function (r) {
+        if (!r.ok) throw new Error();
+        return r.text();
+      })
+      .then(function (t) {
+        sousTitres = lireVtt(t);
+        construireTranscription();
+      })
+      .catch(function () {
+        afficherErreur("Le fichier de sous-titres « " + fichierVtt + " » est introuvable.");
+      });
+  } else {
+    btnSt.hidden = true;
+    btnTr.hidden = true;
+  }
+
+  // ---- Sous-titres ----
+  var stActifs = stParDefaut;
+  btnSt.setAttribute("aria-pressed", String(stActifs));
+
+  function majSousTitre() {
+    if (!stActifs) { texteSt.textContent = ""; return; }
+    var t = audio.currentTime;
+    var actuel = "";
+    for (var i = 0; i < sousTitres.length; i++) {
+      if (t >= sousTitres[i].debut && t < sousTitres[i].fin) { actuel = sousTitres[i].texte; break; }
+    }
+    if (texteSt.textContent !== actuel) texteSt.textContent = actuel;
+  }
+
+  btnSt.addEventListener("click", function () {
+    stActifs = !stActifs;
+    btnSt.setAttribute("aria-pressed", String(stActifs));
+    majSousTitre();
+  });
+
+  btnTr.addEventListener("click", function () {
+    var ouvert = zoneTr.hidden;
+    zoneTr.hidden = !ouvert;
+    btnTr.setAttribute("aria-expanded", String(ouvert));
+  });
+
+  // ---- Commandes ----
+  function format(s) {
+    if (!isFinite(s)) s = 0;
+    var m = Math.floor(s / 60);
+    var sec = Math.floor(s % 60);
+    return m + ":" + (sec < 10 ? "0" : "") + sec;
+  }
+
+  function majTemps() {
+    temps.textContent = format(audio.currentTime) + " / " + format(audio.duration);
+    curseur.value = audio.currentTime;
+    curseur.setAttribute("aria-valuetext", format(audio.currentTime) + " sur " + format(audio.duration));
+  }
+
+  btnLecture.addEventListener("click", function () {
+    if (audio.paused) audio.play(); else audio.pause();
+  });
+  audio.addEventListener("play", function () { btnLecture.textContent = "⏸ Pause"; });
+  audio.addEventListener("pause", function () { btnLecture.textContent = "▶ Lecture"; });
+  audio.addEventListener("ended", function () { btnLecture.textContent = "▶ Lecture"; });
+
+  btnRecul.addEventListener("click", function () {
+    audio.currentTime = Math.max(0, audio.currentTime - 10);
+  });
+
+  audio.addEventListener("loadedmetadata", function () {
+    curseur.max = audio.duration;
+    majTemps();
+  });
+  audio.addEventListener("timeupdate", function () { majTemps(); majSousTitre(); });
+  audio.addEventListener("error", function () {
+    afficherErreur("Le fichier audio « " + fichierAudio + " » est introuvable ou illisible.");
+  });
+
+  curseur.addEventListener("input", function () {
+    audio.currentTime = parseFloat(curseur.value);
+    majSousTitre();
+  });
+
+  vitesse.addEventListener("change", function () {
+    audio.playbackRate = parseFloat(vitesse.value);
+  });
+})();
+</script>
+</body>
+</html>
